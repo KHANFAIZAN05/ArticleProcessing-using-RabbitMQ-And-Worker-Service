@@ -1,0 +1,160 @@
+@page "/articles/new"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using System.Net
+@using System.Net.Http.Json
+@using System.Text.Json
+@using ArticleProcessing.UI.Services
+@inject ArticleApiSession ApiSession
+@inject ArticleWorkspace Workspace
+@implements IDisposable
+
+<PageTitle>Submit an article | Article Studio</PageTitle>
+
+<main class="dashboard-page">
+    <header class="page-heading">
+        <h1 id="editor-heading">Add article</h1>
+    </header>
+
+    <section class="card editor-panel add-article-panel" aria-labelledby="editor-heading">
+        <form novalidate @onsubmit="SubmitAsync" @onsubmit:preventDefault>
+            <fieldset disabled="@(submitting || !RendererInfo.IsInteractive)">
+                <div class="editor-fields">
+                    <div class="field">
+                        <label for="title">Title</label>
+                        <input id="title" placeholder="Enter an article title" required @bind="title" @bind:event="oninput" />
+                    </div>
+                    <div class="field">
+                        <label for="body">Content</label>
+                        <textarea id="body" rows="8" placeholder="Write or paste your article here…" required @bind="body" @bind:event="oninput"></textarea>
+                    </div>
+                </div>
+                <div class="editor-footer">
+                    <p>Submissions are queued for processing.</p>
+                    <button type="submit">
+                        @(submitting ? "Submitting…" : "Submit article") <span aria-hidden="true">→</span>
+                    </button>
+                </div>
+            </fieldset>
+        </form>
+    </section>
+</main>
+
+<div class="toast-viewport submission-toast">
+    <div role="status" aria-atomic="true">
+        @if (accepted)
+        {
+            <div class="toast toast-pending">
+                <strong class="toast-title">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                        <path d="M13 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v5M8 8h6m-6 4h3" />
+                        <circle cx="17.5" cy="16.5" r="4.5" />
+                        <path d="M17.5 14.5v2h1.5" />
+                    </svg>
+                    Article queued
+                </strong>
+                @if (articleId is Guid id)
+                {
+                    <span>Check the notification bell for a save confirmation.</span>
+                    <span class="reference">Reference: <code>@id</code></span>
+                }
+                else
+                {
+                    <span>The API accepted your article but did not return a reference for save tracking.</span>
+                }
+            </div>
+        }
+    </div>
+    <div role="alert" aria-atomic="true">
+        @if (error is not null)
+        {
+            <div class="toast toast-error">
+                <strong>Submission not confirmed</strong>
+                <span>@error</span>
+            </div>
+        }
+    </div>
+    @if (accepted || error is not null)
+    {
+        <button type="button" class="toast-close" aria-label="Dismiss notification" @onclick="DismissToast">×</button>
+    }
+</div>
+
+@code {
+    private readonly CancellationTokenSource lifetime = new();
+    private string title = "";
+    private string body = "";
+    private string? error;
+    private Guid? articleId;
+    private bool accepted;
+    private bool submitting;
+
+    private async Task SubmitAsync()
+    {
+        if (submitting)
+        {
+            return;
+        }
+
+        DismissToast();
+        articleId = null;
+
+        if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(body))
+        {
+            error = "Enter a title and article content before submitting.";
+            return;
+        }
+
+        submitting = true;
+        var cancellationToken = lifetime.Token;
+        var submittedTitle = title.Trim();
+        var submittedBody = body;
+        try
+        {
+            using var client = await ApiSession.CreateClientAsync();
+            using var response = await client.PostAsJsonAsync("/articles", new { Title = submittedTitle, Body = submittedBody }, cancellationToken);
+            if (response.StatusCode != HttpStatusCode.Accepted)
+            {
+                error = "The article service did not confirm your submission. Your draft is still here.";
+                return;
+            }
+
+            accepted = true;
+            title = "";
+            body = "";
+            var receipt = await response.Content.ReadFromJsonAsync<SubmissionReceipt>(cancellationToken);
+            if (receipt is not null && receipt.Id != Guid.Empty)
+            {
+                articleId = receipt.Id;
+                Workspace.TrackSubmission(receipt.Id, submittedTitle);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or JsonException)
+        {
+            if (!accepted)
+            {
+                error = "Could not confirm submission. Your draft is still here; the service may have received it.";
+            }
+        }
+        finally
+        {
+            submitting = false;
+        }
+    }
+
+    private void DismissToast()
+    {
+        accepted = false;
+        error = null;
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+
+    private sealed record SubmissionReceipt(Guid Id);
+}

@@ -1,8 +1,17 @@
 <Solution>
-  <Project Path="AricleProcessing.Queue/AricleProcessing.Queue.csproj" />
-  <Project Path="ArticleProcessing.API/ArticleProcessing.API.csproj" />
-  <Project Path="ArticleProcessing.Contracts/ArticleProcessing.Contracts.csproj" />
-  <Project Path="ArticleProcessing.Models/ArticleProcessing.Models.csproj" />
-  <Project Path="ArticleProcessing.Persistence/ArticleProcessing.Persistence.csproj" />
-  <Project Path="ArticleProcessing.Worker/ArticleProcessing.Worker.csproj" />
+  <Folder Name="/Src/">
+    <Project Path="Src/AricleProcessing.Queue/AricleProcessing.Queue.csproj" />
+    <Project Path="Src/ArticleProcessing.API/ArticleProcessing.API.csproj" />
+    <Project Path="Src/ArticleProcessing.Contracts/ArticleProcessing.Contracts.csproj" />
+    <Project Path="Src/ArticleProcessing.Models/ArticleProcessing.Models.csproj" />
+    <Project Path="Src/ArticleProcessing.Persistence/ArticleProcessing.Persistence.csproj" />
+    <Project Path="Src/ArticleProcessing.UI/ArticleProcessing.UI.csproj" />
+    <Project Path="Src/ArticleProcessing.Worker/ArticleProcessing.Worker.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ArticleProcessing.API.IntegrationTests/ArticleProcessing.API.IntegrationTests.csproj" />
+    <Project Path="tests/ArticleProcessing.API.UnitTests/ArticleProcessing.API.UnitTests.csproj" />
+    <Project Path="tests/ArticleProcessing.Worker.IntegrationTests/ArticleProcessing.Worker.IntegrationTests.csproj" />
+    <Project Path="tests/ArticleProcessing.Worker.UnitTests/ArticleProcessing.Worker.UnitTests.csproj" />
+  </Folder>
 </Solution>

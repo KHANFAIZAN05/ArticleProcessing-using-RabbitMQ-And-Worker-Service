@@ -1,0 +1,172 @@
+@using System.Globalization
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div class="date-range-picker" @ref="root" @onkeydown="HandleKeyDownAsync">
+    <button class="date-range-trigger" type="button" @ref="trigger" disabled="@Disabled"
+            aria-label="Date range: @Summary" aria-expanded="@(open ? "true" : "false")" aria-controls="@Id" @onclick="ToggleAsync">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="6" width="16" height="14" rx="2" /><path d="M8 3v6m8-6v6M4 11h16" /></svg>
+        <span>@Summary</span>
+    </button>
+    <section id="@Id" class="date-range-panel card" aria-label="Date range (UTC)" hidden="@(!open)">
+        <header class="date-range-heading">
+            <h2>Date range</h2>
+            <p>Both dates are optional and use UTC.</p>
+        </header>
+        <div class="date-range-bounds" role="group" aria-label="Date to select">
+            <button type="button" aria-pressed="@(editingEnd ? "false" : "true")" @onclick="() => EditBound(false)">
+                <span>From</span><strong>@(draftFrom?.ToString("MMM d, yyyy") ?? "Any date")</strong>
+            </button>
+            <button type="button" aria-pressed="@(editingEnd ? "true" : "false")" @onclick="() => EditBound(true)">
+                <span>To</span><strong>@(draftTo?.ToString("MMM d, yyyy") ?? "Any date")</strong>
+            </button>
+        </div>
+        <div class="calendar-heading">
+            <button type="button" aria-label="Previous month" disabled="@(month == DateOnly.MinValue)" @onclick="() => MoveMonth(-1)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 6-6 6 6 6" /></svg>
+            </button>
+            <strong aria-live="polite">@month.ToString("MMMM yyyy")</strong>
+            <button type="button" aria-label="Next month" disabled="@(month.Year == 9999 && month.Month == 12)" @onclick="() => MoveMonth(1)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+            </button>
+        </div>
+        <div class="calendar-days" role="group" aria-label="Calendar days">
+            @for (var index = 0; index < 7; index++)
+            {
+                var weekday = (DayOfWeek)(((int)CalendarCulture.FirstDayOfWeek + index) % 7);
+                <span class="calendar-weekday" aria-hidden="true">@CalendarCulture.GetShortestDayName(weekday)</span>
+            }
+            @for (var index = 0; index < LeadingDays; index++)
+            {
+                <span aria-hidden="true"></span>
+            }
+            @for (var day = 1; day <= DateTime.DaysInMonth(month.Year, month.Month); day++)
+            {
+                var date = new DateOnly(month.Year, month.Month, day);
+                var selected = date == draftFrom || date == draftTo;
+                var inRange = date > draftFrom && date < draftTo;
+                <button type="button" class="@(inRange ? "calendar-in-range" : null)" aria-label="@date.ToString("D")"
+                        aria-pressed="@(selected ? "true" : "false")" @onclick="() => SelectDate(date)">@day</button>
+            }
+        </div>
+        @if (InvalidRange)
+        {
+            <p class="date-range-error" role="alert">From must be on or before To.</p>
+        }
+        <footer class="date-range-actions">
+            <button type="button" disabled="@((editingEnd ? draftTo : draftFrom) is null)" @onclick="ClearBound">@(editingEnd ? "Clear To" : "Clear From")</button>
+            <button type="button" disabled="@InvalidRange" @onclick="ApplyAsync">Apply</button>
+        </footer>
+    </section>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Id { get; set; } = "";
+    [Parameter] public DateOnly? From { get; set; }
+    [Parameter] public DateOnly? To { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public EventCallback<(DateOnly? From, DateOnly? To)> RangeChanged { get; set; }
+
+    private bool open;
+    private bool editingEnd;
+    private DateOnly? draftFrom;
+    private DateOnly? draftTo;
+    private DateOnly month = FirstOfMonth(DateOnly.FromDateTime(DateTime.UtcNow));
+    private ElementReference trigger;
+    private ElementReference root;
+    private DotNetObjectReference<DateRangePicker>? selfRef;
+    private int? popoverId;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        selfRef = DotNetObjectReference.Create(this);
+        popoverId = await JS.InvokeAsync<int>("articleStudioPopover.register", root, selfRef);
+    }
+
+    [JSInvokable]
+    public Task CloseFromOutsideAsync()
+    {
+        if (!open) return Task.CompletedTask;
+        open = false;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (popoverId is { } id)
+        {
+            try { await JS.InvokeVoidAsync("articleStudioPopover.unregister", id); }
+            catch (JSDisconnectedException) { }
+        }
+        selfRef?.Dispose();
+    }
+
+    private static DateTimeFormatInfo CalendarCulture => CultureInfo.CurrentCulture.DateTimeFormat;
+    private int LeadingDays => (7 + (int)month.DayOfWeek - (int)CalendarCulture.FirstDayOfWeek) % 7;
+    private bool InvalidRange => draftFrom > draftTo;
+    private string Summary => (From, To) switch
+    {
+        ({ } from, { } to) => $"{from:MMM d, yyyy} – {to:MMM d, yyyy}",
+        ({ } from, null) => $"From {from:MMM d, yyyy}",
+        (null, { } to) => $"Through {to:MMM d, yyyy}",
+        _ => "Any date"
+    };
+
+    private static DateOnly FirstOfMonth(DateOnly date) => new(date.Year, date.Month, 1);
+
+    private async Task ToggleAsync()
+    {
+        if (open)
+        {
+            await CloseAsync();
+            return;
+        }
+
+        draftFrom = From;
+        draftTo = To;
+        editingEnd = false;
+        month = FirstOfMonth(From ?? To ?? DateOnly.FromDateTime(DateTime.UtcNow));
+        open = true;
+    }
+
+    private void EditBound(bool end)
+    {
+        editingEnd = end;
+        if ((end ? draftTo : draftFrom) is { } date) month = FirstOfMonth(date);
+    }
+
+    private void MoveMonth(int delta) => month = month.AddMonths(delta);
+
+    private void SelectDate(DateOnly date)
+    {
+        if (editingEnd) draftTo = date;
+        else
+        {
+            draftFrom = date;
+            editingEnd = true;
+        }
+    }
+
+    private void ClearBound()
+    {
+        if (editingEnd) draftTo = null;
+        else draftFrom = null;
+    }
+
+    private async Task ApplyAsync()
+    {
+        if (InvalidRange || Disabled) return;
+        await CloseAsync();
+        await RangeChanged.InvokeAsync((draftFrom, draftTo));
+    }
+
+    private Task HandleKeyDownAsync(KeyboardEventArgs args) => args.Key == "Escape" && open ? CloseAsync() : Task.CompletedTask;
+
+    private async Task CloseAsync()
+    {
+        open = false;
+        await trigger.FocusAsync();
+    }
+}

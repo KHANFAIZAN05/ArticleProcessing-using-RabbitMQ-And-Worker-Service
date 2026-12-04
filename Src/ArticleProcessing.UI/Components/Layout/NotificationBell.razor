@@ -1,0 +1,120 @@
+@using ArticleProcessing.UI.Services
+@using Microsoft.JSInterop
+@inject ArticleWorkspace Workspace
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div class="notification-center" @ref="root" @onkeydown="HandleKeyDown">
+    <button type="button" class="icon-button" @ref="bell" aria-label="Notifications, @Workspace.UnreadCount unread"
+            aria-expanded="@(open ? "true" : "false")" aria-controls="notification-panel" @onclick="Toggle">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0" />
+        </svg>
+        @if (Workspace.UnreadCount > 0)
+        {
+            <span class="notification-count" aria-hidden="true">@(Workspace.UnreadCount > 99 ? "99+" : Workspace.UnreadCount.ToString())</span>
+        }
+    </button>
+    <span class="visually-hidden" role="status">@Workspace.UnreadCount unread notifications</span>
+    <section id="notification-panel" class="notification-panel card" aria-labelledby="notification-heading" hidden="@(!open)">
+        <div class="notification-cover" aria-hidden="true">
+            <svg viewBox="0 0 352 68" preserveAspectRatio="xMidYMid slice" fill="none" focusable="false">
+                <circle cx="278" cy="34" r="58" fill="currentColor" opacity=".08" />
+                <circle cx="278" cy="34" r="44" stroke="currentColor" opacity=".2" />
+                <circle cx="278" cy="34" r="23" fill="currentColor" opacity=".12" />
+                <path d="M0 54c54-21 99-21 146 0s87 16 136-9 58-19 70-15" stroke="currentColor" opacity=".2" />
+                <path d="M219 18h10m-5-5v10m88 27h10m-5-5v10" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity=".45" />
+                <path d="M286 30a8 8 0 0 0-16 0c0 8-4 8-4 11h24c0-3-4-3-4-11m-11 15a3 3 0 0 0 6 0" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+        </div>
+        <header class="notification-heading">
+            <div>
+                <h2 id="notification-heading">Notifications</h2>
+                <p>Updates on your submitted articles.</p>
+            </div>
+            @if (Workspace.UnreadCount > 0)
+            {
+                <span class="notification-unread-count">@Workspace.UnreadCount unread</span>
+            }
+        </header>
+        @if (Workspace.Notifications.Count == 0)
+        {
+            <p class="notification-empty">No unread notifications.</p>
+        }
+        else
+        {
+            <ul class="notification-list">
+                @foreach (var notification in Workspace.Notifications)
+                {
+                    <li @key="notification.ArticleId">
+                        <a class="notification-row is-unread"
+                           href="@($"/articles/{notification.ArticleId:D}")" @onclick="() => OpenArticle(notification.ArticleId)">
+                            <span class="notification-copy">
+                                <strong>Article saved</strong>
+                                <span class="notification-article-title">@notification.Title</span>
+                                <time datetime="@notification.SavedAt.ToString("O")">@notification.SavedAt.ToString("MMM d, HH:mm 'UTC'")</time>
+                            </span>
+                            <span class="notification-dot" aria-hidden="true"></span>
+                            <span class="visually-hidden">Unread</span>
+                        </a>
+                    </li>
+                }
+            </ul>
+        }
+    </section>
+</div>
+
+@code {
+    private bool open;
+    private ElementReference bell;
+    private ElementReference root;
+    private DotNetObjectReference<NotificationBell>? selfRef;
+    private int? popoverId;
+
+    protected override void OnInitialized() => Workspace.Changed += Refresh;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        selfRef = DotNetObjectReference.Create(this);
+        popoverId = await JS.InvokeAsync<int>("articleStudioPopover.register", root, selfRef);
+    }
+
+    [JSInvokable]
+    public Task CloseFromOutsideAsync()
+    {
+        if (!open) return Task.CompletedTask;
+        open = false;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private void Toggle() => open = !open;
+
+    private async Task HandleKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape" && open)
+        {
+            open = false;
+            await bell.FocusAsync();
+        }
+    }
+
+    private void OpenArticle(Guid id)
+    {
+        Workspace.MarkRead(id);
+        open = false;
+    }
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    public async ValueTask DisposeAsync()
+    {
+        Workspace.Changed -= Refresh;
+        if (popoverId is { } id)
+        {
+            try { await JS.InvokeVoidAsync("articleStudioPopover.unregister", id); }
+            catch (JSDisconnectedException) { }
+        }
+        selfRef?.Dispose();
+    }
+}

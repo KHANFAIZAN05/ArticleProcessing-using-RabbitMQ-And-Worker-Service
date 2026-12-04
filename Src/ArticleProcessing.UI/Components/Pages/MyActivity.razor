@@ -1,0 +1,167 @@
+@page "/activity"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using ArticleProcessing.Contracts.Contracts
+@using ArticleProcessing.UI.Components
+@using ArticleProcessing.UI.Services
+@inject ArticleCatalogClient Catalog
+@implements IDisposable
+
+<PageTitle>My Activity | Article Studio</PageTitle>
+
+<main class="dashboard-page activity-page">
+    <header class="page-heading">
+        <h1>My Activity</h1>
+        <a class="action-link" href="/">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2" /><path d="M8 9h8m-8 4h8" /></svg>
+            View articles
+        </a>
+    </header>
+
+    <section class="card" aria-labelledby="activity-heading">
+        <div class="activity-toolbar">
+            <div>
+                <h2 id="activity-heading">Article history</h2>
+                <p>Track your recent activity across your articles.</p>
+            </div>
+            <div class="activity-filters">
+                <div class="field activity-filter">
+                    <ChoiceDropdown TValue="ActivityCategory?" Id="activity-category" Label="Category" Options="@Categories"
+                                    Format="@(value => value is { } selected ? Label(selected) : "All categories")" Disabled="@loading"
+                                    @bind-Value="category" @bind-Value:after="ResetPageAsync" />
+                </div>
+                <DateRangePicker Id="activity-dates" From="@from" To="@to" Disabled="@loading" RangeChanged="ChangeDateRangeAsync" />
+            </div>
+        </div>
+        @if (InvalidRange)
+        {
+            <p class="list-empty" role="alert">From date must be on or before To date.</p>
+        }
+        else if (loading)
+        {
+            <p class="list-empty" role="status">Loading activity…</p>
+        }
+        else if (failed)
+        {
+            <div class="list-empty">
+                <p role="alert">Could not load your activity.</p>
+                <button class="secondary-button" type="button" @onclick="LoadAsync">Retry</button>
+            </div>
+        }
+        else if (activity is { Items.Count: > 0 } result)
+        {
+            <div class="table-scroll" tabindex="0" role="region" aria-label="Activity results">
+                <table>
+                    <thead><tr><th scope="col">Article</th><th scope="col">Activity</th><th scope="col">Time (UTC)</th></tr></thead>
+                    <tbody>
+                        @foreach (var entry in result.Items)
+                        {
+                            <tr>
+                                <th scope="row">@entry.ArticleTitle</th>
+                                <td><span class="status-label">@Label(entry.Category)</span></td>
+                                <td><time datetime="@DateTime.SpecifyKind(entry.OccurredOn, DateTimeKind.Utc).ToString("O")">@entry.OccurredOn.ToString("MMM d, yyyy · HH:mm")</time></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+        else
+        {
+            <div class="list-empty activity-empty">
+                <svg viewBox="0 0 120 88" fill="none" aria-hidden="true" focusable="false">
+                    <ellipse cx="60" cy="44" rx="42" ry="38" fill="var(--accent-surface)" />
+                    <circle cx="60" cy="44" r="26" fill="var(--card)" stroke="var(--primary)" stroke-width="2" />
+                    <path d="M60 29v16l10 6" stroke="var(--primary)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+                    <path d="M21 31h8m-4-4v8m65 24h8m-4-4v8" stroke="var(--primary)" stroke-width="2" stroke-linecap="round" />
+                </svg>
+                <p>@(category is null && from is null && to is null ? "No activity yet." : "No activity matches these filters.")</p>
+            </div>
+        }
+
+        @if (!InvalidRange && !loading && !failed && activity is { } currentPage && (currentPage.TotalCount > 0 || _page > 1))
+        {
+            <footer class="list-footer">
+                <p role="status">@currentPage.TotalCount @(currentPage.TotalCount == 1 ? "event" : "events")</p>
+                @if (_page > 1 || hasNext)
+                {
+                    <nav class="pagination" aria-label="Activity pages">
+                        <button type="button" class="secondary-button" disabled="@(_page <= 1)" @onclick="() => NavigateAsync(-1)">Previous</button>
+                        <span>Page @_page</span>
+                        <button type="button" class="secondary-button" disabled="@(!hasNext)" @onclick="() => NavigateAsync(1)">Next</button>
+                    </nav>
+                }
+            </footer>
+        }
+    </section>
+</main>
+
+@code {
+    private static readonly ActivityCategory?[] Categories = [null, .. Enum.GetValues<ActivityCategory>().Select(value => (ActivityCategory?)value)];
+    private readonly CancellationTokenSource lifetime = new();
+    private ArticleActivityPage? activity;
+    private ActivityCategory? category;
+    private DateOnly? from;
+    private DateOnly? to;
+    private int _page = 1;
+    private int pageSize;
+    private bool loading;
+    private bool failed;
+    private bool InvalidRange => from > to;
+    private bool hasNext => activity is { } result && (long)_page * pageSize < result.TotalCount;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private Task ChangeDateRangeAsync((DateOnly? From, DateOnly? To) range)
+    {
+        (from, to) = range;
+        return ResetPageAsync();
+    }
+
+    private Task ResetPageAsync()
+    {
+        _page = 1;
+        return LoadAsync();
+    }
+
+    private Task NavigateAsync(int offset)
+    {
+        _page += offset;
+        return LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (loading || InvalidRange) return;
+        loading = true;
+        failed = false;
+        var token = lifetime.Token;
+        try
+        {
+            activity = await Catalog.ListActivityAsync(category, _page, token, from, to);
+            if (_page == 1) pageSize = activity.Items.Count;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+        {
+            failed = true;
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private static string Label(ActivityCategory value) => value switch
+    {
+        ActivityCategory.DeleteRequested => "Deletion requested",
+        ActivityCategory.DeleteRequestStale => "Deletion request outdated",
+        ActivityCategory.DeleteRejected => "Deletion rejected",
+        _ => value.ToString()
+    };
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}

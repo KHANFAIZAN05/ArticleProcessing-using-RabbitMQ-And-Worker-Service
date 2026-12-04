@@ -1,0 +1,106 @@
+@typeparam TValue
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div class="choice-dropdown @(IconOnly ? "choice-icon-only" : "") @(AlignEnd ? "choice-align-end" : "") @(OpenUp ? "choice-open-up" : "")" @ref="root" @onkeydown="HandleKeyDownAsync">
+    <button type="button" class="@(IconOnly ? "icon-button" : "choice-trigger")" @ref="trigger" disabled="@Disabled"
+            aria-label="@(Label + ": " + Format(Value))" aria-controls="@Id" aria-expanded="@(open ? "true" : "false")" @onclick="Toggle">
+        @if (Icon is not null)
+        {
+            @Icon(Value)
+        }
+        @if (!IconOnly)
+        {
+            <span>@Format(Value)</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        }
+    </button>
+    <section id="@Id" class="choice-panel card" aria-label="@Label" hidden="@(!open || Disabled)">
+        <h2>@Label</h2>
+        @foreach (var option in Options)
+        {
+            var selected = EqualityComparer<TValue>.Default.Equals(Value, option);
+            <button type="button" class="choice-option" aria-pressed="@(selected ? "true" : "false")" @onclick="() => SelectAsync(option)">
+                @if (Icon is not null)
+                {
+                    @Icon(option)
+                }
+                <span>@Format(option)</span>
+                @if (selected)
+                {
+                    <svg class="choice-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>
+                }
+            </button>
+        }
+    </section>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Id { get; set; } = "";
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    [Parameter, EditorRequired] public IEnumerable<TValue> Options { get; set; } = [];
+    [Parameter, EditorRequired] public Func<TValue, string> Format { get; set; } = default!;
+    [Parameter] public TValue Value { get; set; } = default!;
+    [Parameter] public EventCallback<TValue> ValueChanged { get; set; }
+    [Parameter] public RenderFragment<TValue>? Icon { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public bool IconOnly { get; set; }
+    [Parameter] public bool AlignEnd { get; set; }
+    [Parameter] public bool OpenUp { get; set; }
+
+    private bool open;
+    private ElementReference trigger;
+    private ElementReference root;
+    private DotNetObjectReference<ChoiceDropdown<TValue>>? selfRef;
+    private int? popoverId;
+
+    protected override void OnParametersSet()
+    {
+        if (Disabled) open = false;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        selfRef = DotNetObjectReference.Create(this);
+        popoverId = await JS.InvokeAsync<int>("articleStudioPopover.register", root, selfRef);
+    }
+
+    [JSInvokable]
+    public Task CloseFromOutsideAsync()
+    {
+        if (!open) return Task.CompletedTask;
+        open = false;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (popoverId is { } id)
+        {
+            try { await JS.InvokeVoidAsync("articleStudioPopover.unregister", id); }
+            catch (JSDisconnectedException) { }
+        }
+        selfRef?.Dispose();
+    }
+
+    private void Toggle() => open = !open;
+
+    private async Task SelectAsync(TValue option)
+    {
+        await CloseAsync();
+        if (!EqualityComparer<TValue>.Default.Equals(Value, option))
+        {
+            await ValueChanged.InvokeAsync(option);
+        }
+    }
+
+    private Task HandleKeyDownAsync(KeyboardEventArgs args) => args.Key == "Escape" && open ? CloseAsync() : Task.CompletedTask;
+
+    private async Task CloseAsync()
+    {
+        open = false;
+        await trigger.FocusAsync();
+    }
+}

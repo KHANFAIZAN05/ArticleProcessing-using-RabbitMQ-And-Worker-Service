@@ -1,0 +1,11 @@
+@using ArticleProcessing.UI.Components.Layout
+@using Microsoft.AspNetCore.Components.Authorization
+
+<Router AppAssembly="typeof(App).Assembly">
+    <Found Context="routeData">
+        <AuthorizeRouteView RouteData="routeData" DefaultLayout="typeof(StudioLayout)">
+            <NotAuthorized><main class="dashboard-page"><h1>Sign in required</h1><a href="/login" data-enhance-nav="false">Sign in</a></main></NotAuthorized>
+        </AuthorizeRouteView>
+        <FocusOnNavigate RouteData="routeData" Selector="h1" />
+    </Found>
+</Router>

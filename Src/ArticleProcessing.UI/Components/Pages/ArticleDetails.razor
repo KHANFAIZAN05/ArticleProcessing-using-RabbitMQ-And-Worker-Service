@@ -1,0 +1,203 @@
+@page "/articles/{Id:guid}"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using System.Net
+@using ArticleProcessing.UI.Services
+@using ArticleProcessing.Contracts.Contracts
+@inject ArticleCatalogClient Catalog
+@implements IDisposable
+
+<PageTitle>@(Article?.Title ?? "Article") | Article Studio</PageTitle>
+
+<main class="dashboard-page">
+    @if (loading)
+    {
+        <h1 role="status">Loading article…</h1>
+    }
+    else if (loadFailed)
+    {
+        <h1>Could not load the article</h1>
+        <button type="button" @onclick="LoadAsync">Retry</button>
+    }
+    else if (Article is { } article)
+    {
+        <article class="card article-panel" aria-labelledby="article-title">
+            <header class="article-panel-heading">
+                <div class="page-heading">
+                    <h1 id="article-title">@article.Title</h1>
+                    <div class="article-actions">
+                        <a class="action-link" href="@($"/articles/{article.Id:D}/edit")">Edit article</a>
+                        <button type="button" class="danger-button" disabled="@(confirming || deletionRequested || deleteBlocked || loadedArticle?.Version is not { IsWeak: false })"
+                                aria-expanded="@(confirming ? "true" : "false")" @ref="deleteButton" @onclick="ShowConfirmation">Request deletion</button>
+                    </div>
+                </div>
+                <div class="article-meta">
+                    <span class="status-label @article.Status.ToString().ToLowerInvariant()">@article.Status</span>
+                    <span>Created <time datetime="@article.CreatedOn.ToString("O")">@article.CreatedOn.ToString("MMM d, yyyy 'UTC'")</time></span>
+                </div>
+            </header>
+            @if (confirming)
+            {
+                <section class="delete-confirmation" aria-labelledby="delete-heading" aria-busy="@(deleting ? "true" : "false")" @onkeydown="HandleConfirmationKey">
+                    <h2 id="delete-heading">Request deletion?</h2>
+                    <p>“@article.Title” stays available until an administrator approves the request and the worker archives it. Editing it makes this request outdated.</p>
+                    <div class="article-actions">
+                        <button type="button" class="secondary-button" disabled="@deleting" @ref="cancelButton" @onclick="CancelConfirmation">Cancel</button>
+                        <button type="button" class="danger-button" disabled="@deleting" @onclick="RequestDeletionAsync">@(deleting ? "Sending…" : "Send request")</button>
+                    </div>
+                </section>
+            }
+            @if (deleteBlocked)
+            {
+                <div class="delete-confirmation"><button type="button" class="secondary-button" @onclick="LoadAsync">Reload article</button></div>
+            }
+            <div class="article-content">@article.Body</div>
+        </article>
+    }
+    else
+    {
+        <h1>Article not available</h1>
+        <p>The API couldn't find a saved article with this reference.</p>
+    }
+</main>
+
+<div class="toast-viewport">
+    <div role="status" aria-atomic="true">
+        @if (deletionRequested && !toastDismissed)
+        {
+            <div class="toast toast-pending"><strong>Deletion requested</strong><span>The request is awaiting review or processing.</span></div>
+        }
+    </div>
+    <div role="alert" aria-atomic="true">
+        @if (deleteError is not null && !toastDismissed)
+        {
+            <div class="toast toast-error"><strong>Request could not be confirmed</strong><span>@deleteError</span></div>
+        }
+    </div>
+    @if (!toastDismissed && (deletionRequested || deleteError is not null))
+    {
+        <button type="button" class="toast-close" aria-label="Dismiss notification" @onclick="() => toastDismissed = true">×</button>
+    }
+</div>
+
+@code {
+    [Parameter] public Guid Id { get; set; }
+
+    private EditableArticle? loadedArticle;
+    private ArticleDetailsDto? Article => loadedArticle?.Details;
+    private CancellationTokenSource? request;
+    private bool loading;
+    private bool loadFailed;
+    private bool confirming;
+    private bool deleting;
+    private bool deletionRequested;
+    private bool deleteBlocked;
+    private bool toastDismissed;
+    private bool focusConfirmation;
+    private bool restoreDeleteFocus;
+    private string? deleteError;
+    private ElementReference cancelButton;
+    private ElementReference deleteButton;
+
+    protected override Task OnParametersSetAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        Dispose();
+        request = new();
+        var token = request.Token;
+        loading = true;
+        loadFailed = false;
+        loadedArticle = null;
+        confirming = deleting = deletionRequested = deleteBlocked = toastDismissed = false;
+        focusConfirmation = restoreDeleteFocus = false;
+        deleteError = null;
+        try
+        {
+            var article = await Catalog.GetVersionedArticleAsync(Id, token);
+            if (!token.IsCancellationRequested) loadedArticle = article;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+        {
+            if (!token.IsCancellationRequested) loadFailed = true;
+        }
+        finally
+        {
+            if (!token.IsCancellationRequested) loading = false;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusConfirmation)
+        {
+            focusConfirmation = false;
+            await cancelButton.FocusAsync();
+        }
+        else if (restoreDeleteFocus)
+        {
+            restoreDeleteFocus = false;
+            await deleteButton.FocusAsync();
+        }
+    }
+
+    private void ShowConfirmation()
+    {
+        confirming = true;
+        focusConfirmation = true;
+    }
+
+    private void HandleConfirmationKey(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape" && !deleting) CancelConfirmation();
+    }
+
+    private void CancelConfirmation()
+    {
+        confirming = false;
+        restoreDeleteFocus = true;
+    }
+
+    private async Task RequestDeletionAsync()
+    {
+        if (!confirming || deleting || request is null || loadedArticle?.Version is not { IsWeak: false } version) return;
+
+        deleting = true;
+        toastDismissed = false;
+        deleteError = null;
+        var token = request.Token;
+        try
+        {
+            var status = await Catalog.RequestDeletionAsync(Id, version, token);
+            if (token.IsCancellationRequested) return;
+
+            deletionRequested = status is HttpStatusCode.Accepted or HttpStatusCode.Conflict;
+            deleteBlocked = status is HttpStatusCode.PreconditionFailed or HttpStatusCode.NotFound;
+            deleteError = status switch
+            {
+                HttpStatusCode.Accepted or HttpStatusCode.Conflict => null,
+                HttpStatusCode.PreconditionFailed => "The article changed. Reload it before trying again.",
+                HttpStatusCode.NotFound => "The article no longer exists.",
+                _ => "The API did not confirm the request. Check the article before retrying."
+            };
+        }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested) deleteError = "Could not confirm the request. Check the article before retrying.";
+        }
+        finally
+        {
+            if (!token.IsCancellationRequested)
+            {
+                deleting = confirming = false;
+                restoreDeleteFocus = !deletionRequested && !deleteBlocked;
+            }
+        }
+    }
+    public void Dispose()
+    {
+        request?.Cancel();
+        request?.Dispose();
+        request = null;
+    }
+}

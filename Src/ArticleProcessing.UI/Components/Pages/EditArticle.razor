@@ -1,0 +1,170 @@
+@page "/articles/{Id:guid}/edit"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using System.Net
+@using System.Net.Http.Headers
+@using System.Text.Json
+@using ArticleProcessing.UI.Services
+@inject ArticleCatalogClient Catalog
+@implements IDisposable
+
+<PageTitle>Edit article | Article Studio</PageTitle>
+
+<main class="dashboard-page">
+    <header class="page-heading"><h1 id="edit-heading">Edit article</h1></header>
+    @if (loading)
+    {
+        <p role="status">Loading article…</p>
+    }
+    else if (version is null)
+    {
+        <p role="alert">@loadMessage</p>
+        <a href="/">Back to articles</a>
+    }
+    else
+    {
+        <section class="card editor-panel" aria-labelledby="edit-heading">
+            <form novalidate @onsubmit="SaveAsync" @onsubmit:preventDefault>
+                <fieldset disabled="@(saving || saved || !RendererInfo.IsInteractive)">
+                    <div class="editor-fields">
+                        <div class="field">
+                            <label for="edit-title">Title</label>
+                            <input id="edit-title" required @bind="title" @bind:event="oninput" />
+                        </div>
+                        <div class="field">
+                            <label for="edit-body">Content</label>
+                            <textarea id="edit-body" rows="8" required @bind="body" @bind:event="oninput"></textarea>
+                        </div>
+                    </div>
+                    <div class="editor-footer">
+                        <a href="@ArticleUrl">@(saved ? "View article" : "Cancel")</a>
+                        <button type="submit" disabled="@conflict">@(saving ? "Saving…" : "Save changes")</button>
+                    </div>
+                </fieldset>
+            </form>
+        </section>
+    }
+</main>
+
+<div class="toast-viewport">
+    <div role="status" aria-atomic="true">
+        @if (saved && !dismissed)
+        {
+            <div class="toast toast-pending"><strong>Article updated</strong><span>Your changes were saved.</span></div>
+        }
+    </div>
+    <div role="alert" aria-atomic="true">
+        @if (error is not null && !dismissed)
+        {
+            <div class="toast toast-error">
+                <strong>Changes not saved</strong>
+                <span>@error</span>
+                @if (conflict)
+                {
+                    <a href="@ArticleUrl" target="_blank" rel="noopener">View the latest version in a new tab</a>
+                }
+            </div>
+        }
+    </div>
+    @if ((saved || error is not null) && !dismissed)
+    {
+        <button type="button" class="toast-close" aria-label="Dismiss notification" @onclick="() => dismissed = true">×</button>
+    }
+</div>
+
+@code {
+    [Parameter] public Guid Id { get; set; }
+
+    private CancellationTokenSource? request;
+    private EntityTagHeaderValue? version;
+    private string title = "";
+    private string body = "";
+    private string? loadMessage;
+    private string? error;
+    private bool loading;
+    private bool saving;
+    private bool saved;
+    private bool conflict;
+    private bool dismissed;
+    private string ArticleUrl => $"/articles/{Id:D}";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        Dispose();
+        request = new();
+        var token = request.Token;
+        loading = true;
+        saving = saved = conflict = dismissed = false;
+        error = null;
+        version = null;
+        try
+        {
+            var article = await Catalog.GetVersionedArticleAsync(Id, token);
+            if (token.IsCancellationRequested) return;
+
+            if (article is { Version: { IsWeak: false } etag })
+            {
+                title = article.Details.Title;
+                body = article.Details.Body;
+                version = etag;
+            }
+            else
+            {
+                loadMessage = article is null ? "Article not found." : "The API did not return a version for editing.";
+            }
+        }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or JsonException)
+        {
+            if (!token.IsCancellationRequested) loadMessage = "Could not load the article for editing.";
+        }
+        finally
+        {
+            if (!token.IsCancellationRequested) loading = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (saving || saved || conflict || version is null || request is null) return;
+
+        dismissed = false;
+        error = null;
+        if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(body))
+        {
+            error = "Enter a title and article content.";
+            return;
+        }
+
+        saving = true;
+        var token = request.Token;
+        try
+        {
+            var status = await Catalog.UpdateAsync(Id, new(title, body), version, token);
+            if (token.IsCancellationRequested) return;
+
+            saved = status == HttpStatusCode.NoContent;
+            conflict = status == HttpStatusCode.PreconditionFailed;
+            error = status switch
+            {
+                HttpStatusCode.NoContent => null,
+                HttpStatusCode.PreconditionFailed => "This article changed since you opened it. Your draft is still here.",
+                HttpStatusCode.NotFound => "The article no longer exists. Your draft is still here.",
+                _ => "The API did not confirm the save. Your draft is still here."
+            };
+        }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested) error = "Could not confirm the save. Your draft is still here.";
+        }
+        finally
+        {
+            if (!token.IsCancellationRequested) saving = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        request?.Cancel();
+        request?.Dispose();
+        request = null;
+    }
+}

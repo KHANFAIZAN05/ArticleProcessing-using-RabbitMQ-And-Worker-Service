@@ -1,0 +1,52 @@
+@page "/login"
+@page "/register"
+@layout ArticleProcessing.UI.Components.Layout.AccountLayout
+@inject NavigationManager Navigation
+
+<PageTitle>@(Registering ? "Register" : "Sign in") | Article Studio</PageTitle>
+
+<main class="dashboard-page account-page">
+    <section class="card account-card" aria-labelledby="account-heading">
+        <div class="account-illustration" aria-hidden="true">
+            <svg viewBox="0 0 240 184" fill="none" focusable="false">
+                <circle cx="120" cy="92" r="72" fill="var(--card)" opacity=".65" />
+                <rect x="63" y="38" width="103" height="116" rx="12" transform="rotate(-12 63 38)" fill="var(--background)" stroke="var(--border)" stroke-width="2" />
+                <rect x="76" y="31" width="102" height="124" rx="12" fill="var(--card)" stroke="var(--primary)" stroke-width="2" />
+                <rect x="91" y="47" width="71" height="26" rx="5" fill="var(--accent-surface)" />
+                <path d="M92 87h68M92 100h51M92 113h34M92 126h24" stroke="var(--input)" stroke-width="3" stroke-linecap="round" />
+                <circle cx="163" cy="133" r="26" fill="var(--primary)" />
+                <path d="m151 145 3-10 13-13a3 3 0 0 1 4 0l3 3a3 3 0 0 1 0 4l-13 13-10 3Zm13-20 7 7" stroke="var(--on-primary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M39 82h14m-7-7v14m149-36h14m-7-7v14" stroke="var(--primary)" stroke-width="2" stroke-linecap="round" />
+            </svg>
+            <p class="account-illustration-title">Article Studio</p>
+            <p>Write, manage, and track your articles in one place.</p>
+        </div>
+
+        <div class="account-form-panel">
+            <header class="account-form-heading">
+                <h1 id="account-heading">@(Registering ? "Create an account" : "Sign in")</h1>
+                <p>@(Registering ? "Get started with Article Studio." : "Welcome back to Article Studio.")</p>
+            </header>
+            <form class="account-form" method="post" action="@(Registering ? "/session/register" : "/session/login")">
+                <AntiforgeryToken />
+                @if (Error is not null)
+                {
+                    <p class="account-error" role="alert">@(Error == "unavailable" ? "The account service is unavailable." : Registering ? "Could not create the account. Check the email and password requirements." : "Could not sign in with those credentials.")</p>
+                }
+                <div class="field"><label for="account-email">Email</label><input id="account-email" name="email" type="email" autocomplete="username" required /></div>
+                <div class="field"><label for="account-password">Password</label><input id="account-password" name="password" type="password" autocomplete="@(Registering ? "new-password" : "current-password")" required /></div>
+                <button type="submit">@(Registering ? "Register" : "Sign in")</button>
+            </form>
+            <p class="account-switch">
+                @(Registering ? "Already have an account?" : "New to Article Studio?")
+                <a href="@(Registering ? "/login" : "/register")" data-enhance-nav="false">@(Registering ? "Sign in" : "Create an account")</a>
+            </p>
+        </div>
+    </section>
+</main>
+
+@code {
+    [SupplyParameterFromQuery(Name = "error")] public string? Error { get; set; }
+
+    private bool Registering => Navigation.ToAbsoluteUri(Navigation.Uri).AbsolutePath.Equals("/register", StringComparison.OrdinalIgnoreCase);
+}

@@ -1,0 +1,196 @@
+@page "/"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using ArticleProcessing.UI.Components
+@using ArticleProcessing.UI.Services
+@using ArticleProcessing.Contracts.Contracts
+@using ArticleProcessing.Models
+@inject ArticleCatalogClient Catalog
+@inject ArticleCatalogSettings Settings
+@implements IDisposable
+
+<PageTitle>Articles | Article Studio</PageTitle>
+
+<main class="dashboard-page catalog">
+    <header class="page-heading">
+        <h1>Articles</h1>
+        <a class="action-link" href="/articles/new">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+            Add article
+        </a>
+    </header>
+
+    <section class="card" aria-label="Article list">
+        <div class="list-controls">
+            <div class="field search-control">
+                <form class="catalog-search" role="search" @onsubmit="ResetPageAsync" @onsubmit:preventDefault>
+                    <label class="visually-hidden" for="article-search">Search titles or content</label>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="6" /><path d="m16 16 4 4" /></svg>
+                    <input id="article-search" type="search" placeholder="Search titles or content" maxlength="@Settings.MaxSearchLength" disabled="@loading" @bind="search" @bind:event="oninput" />
+                    <button class="secondary-button" type="submit" disabled="@loading">Search</button>
+                </form>
+            </div>
+            <ChoiceDropdown TValue="ArticleStatus?" Id="article-status" Label="Filter by status" Options="@Statuses"
+                            Format="@(value => value?.ToString() ?? "All statuses")" Disabled="@loading"
+                            @bind-Value="status" @bind-Value:after="ResetPageAsync" />
+            <ChoiceDropdown TValue="ArticleSort" Id="article-sort" Label="Sort by" Options="@SortOrders"
+                            Format="@SortLabel" Disabled="@loading" AlignEnd="true"
+                            @bind-Value="sort" @bind-Value:after="ResetPageAsync" />
+            <div class="catalog-dates">
+                <DateRangePicker Id="article-dates" From="@from" To="@to" Disabled="@loading" RangeChanged="ChangeDateRangeAsync" />
+            </div>
+        </div>
+
+        @if (InvalidRange)
+        {
+            <p class="list-empty" role="alert">From date must be on or before To date.</p>
+        }
+        else if (loading)
+        {
+            <p class="list-empty" role="status">Loading articles…</p>
+        }
+        else if (loadFailed)
+        {
+            <div class="list-empty"><p role="alert">Could not load articles. Check the API and try again.</p><button type="button" @onclick="LoadAsync">Retry</button></div>
+        }
+        else if (result.Items.Count == 0)
+        {
+            <div class="list-empty catalog-empty">
+                <svg class="catalog-empty-art" viewBox="0 0 120 88" fill="none" aria-hidden="true" focusable="false">
+                    <ellipse cx="60" cy="44" rx="42" ry="38" fill="var(--accent-surface)" />
+                    <path d="M32 53h56l9 14v10a4 4 0 0 1-4 4H27a4 4 0 0 1-4-4V67l9-14Z" fill="var(--card)" stroke="var(--input)" stroke-width="2" />
+                    <path d="M43 59V16a4 4 0 0 1 4-4h19l12 12v35H43Z" fill="var(--card)" stroke="var(--primary)" stroke-width="2" stroke-linejoin="round" />
+                    <path d="M66 12v12h12M52 35h17M52 44h12" stroke="var(--primary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                    <path d="M23 67h25l4 5h16l4-5h25" fill="var(--card)" stroke="var(--input)" stroke-width="2" stroke-linejoin="round" />
+                    <path d="M93 23v10m-5-5h10M29 32v6m-3-3h6" stroke="var(--primary)" stroke-width="2" stroke-linecap="round" />
+                </svg>
+                @if (hasAppliedFilters)
+                {
+                    <div><h2>No matching articles</h2><p>Try another search or clear your filters to see all articles.</p></div>
+                    <button class="secondary-button" type="button" @onclick="ClearFiltersAsync">Clear filters</button>
+                }
+                else
+                {
+                    <h2>No articles yet</h2>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="table-scroll">
+                <table>
+                    <thead><tr><th scope="col">Title</th><th scope="col">Status</th><th scope="col">Created (UTC)</th></tr></thead>
+                    <tbody>
+                        @foreach (var article in result.Items)
+                        {
+                            <tr @key="article.Id">
+                                <td>
+                                    <a class="article-row-link" href="@($"/articles/{article.Id:D}")">
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M14 3H6v18h12V7zm0 0v5h4M9 12h6m-6 4h6" /></svg>
+                                        <span>@article.Title</span>
+                                    </a>
+                                </td>
+                                <td><span class="status-label @article.Status.ToString().ToLowerInvariant()">@article.Status</span></td>
+                                <td><time datetime="@article.CreatedOn.ToString("O")">@article.CreatedOn.ToString("MMM d, yyyy")</time></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+
+        <div class="list-footer">
+            <p role="status">@if (!InvalidRange) { <text>Total : @result.TotalCount @(result.TotalCount == 1 ? "article" : "articles")</text> }</p>
+            <div class="pagination" aria-label="Article pages">
+                <ChoiceDropdown TValue="int" Id="page-size" Label="Articles per page" Options="@Settings.PageSizes"
+                                Format="@(size => $"{size} per page")" Disabled="@(loading || InvalidRange)" OpenUp="true"
+                                @bind-Value="pageSize" @bind-Value:after="ResetPageAsync" />
+                <button class="secondary-button" type="button" disabled="@(loading || InvalidRange || loadFailed || pageNumber <= 1)" @onclick="() => ChangePageAsync(-1)">Previous</button>
+                <span>Page @pageNumber of @PageCount</span>
+                <button class="secondary-button" type="button" disabled="@(loading || InvalidRange || loadFailed || pageNumber >= PageCount)" @onclick="() => ChangePageAsync(1)">Next</button>
+            </div>
+        </div>
+    </section>
+</main>
+
+@code {
+    private static readonly ArticleStatus?[] Statuses = [null, .. Enum.GetValues<ArticleStatus>().Select(value => (ArticleStatus?)value)];
+    private static readonly ArticleSort[] SortOrders = Enum.GetValues<ArticleSort>();
+    private string search = "";
+    private ArticleStatus? status;
+    private DateOnly? from;
+    private DateOnly? to;
+    private ArticleSort sort = ArticleSort.Newest;
+    private int pageNumber = 1;
+    private int pageSize;
+    private ArticlePage result = new([], 0);
+    private bool loading;
+    private bool loadFailed;
+    private bool hasAppliedFilters;
+    private readonly CancellationTokenSource lifetime = new();
+
+    private int PageCount => Math.Max(1, (int)Math.Ceiling((double)result.TotalCount / pageSize));
+    private bool InvalidRange => from > to;
+
+    private static string SortLabel(ArticleSort value) => value switch
+    {
+        ArticleSort.Oldest => "Oldest first",
+        ArticleSort.TitleAscending => "Title A–Z",
+        ArticleSort.TitleDescending => "Title Z–A",
+        _ => "Newest first"
+    };
+
+    protected override Task OnInitializedAsync()
+    {
+        pageSize = Settings.DefaultPageSize;
+        return LoadAsync();
+    }
+
+    private Task ResetPageAsync() { pageNumber = 1; return LoadAsync(); }
+    private Task ChangePageAsync(int delta) { pageNumber += delta; return LoadAsync(); }
+
+    private Task ChangeDateRangeAsync((DateOnly? From, DateOnly? To) range)
+    {
+        (from, to) = range;
+        return ResetPageAsync();
+    }
+
+    private Task ClearFiltersAsync()
+    {
+        search = "";
+        status = null;
+        from = null;
+        to = null;
+        return ResetPageAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (loading || InvalidRange) return;
+        loading = true;
+        loadFailed = false;
+        var token = lifetime.Token;
+        var query = new ArticleCatalogQuery(search.Trim(), status, sort, pageNumber, pageSize, from, to);
+        try
+        {
+            result = await Catalog.ListAsync(query, token);
+            hasAppliedFilters = !string.IsNullOrEmpty(query.Search) || query.Status is not null || query.From is not null || query.To is not null;
+            if (pageNumber > PageCount)
+            {
+                pageNumber = PageCount;
+                result = await Catalog.ListAsync(query with { Page = pageNumber }, token);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+        {
+            loadFailed = true;
+        }
+        finally { loading = false; }
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}
